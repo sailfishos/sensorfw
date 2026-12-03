@@ -139,6 +139,8 @@ private:
     DeviceAdaptorRingBuffer<TimedUnsigned>* alsBuffer_;
     DeviceAdaptorRingBuffer<CalibratedMagneticFieldData>* magnetometerBuffer_;
     qreal magSample_[3] = {0, 0, 0};
+    qreal magOffset_[3] = {0, 0, 0};
+    bool magHasOffsets_ = false;
     DeviceAdaptorRingBuffer<ProximityData>* proximityBuffer_;
 
     iio_device iioDevice;

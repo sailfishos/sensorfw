@@ -131,6 +131,19 @@ void IioAdaptor::setup()
             iioDevice.sensorType = IioAdaptor::IIO_MAGNETOMETER;
             // IIO magnetometers report gauss; sensorfw works in (whole) nanotesla. 1 G = 100000 nT.
             iioDevice.scale *= 100000.0;
+
+            // Optional per-axis offsets in raw counts ("x,y,z", added like in_magn_offset), e.g. a
+            // device's measured hard-iron offset. Samples are then reported as calibrated.
+            const QStringList offs = SensorFrameworkConfig::configuration()->value<QString>(iioDevice.name + "/offsets").split(',');
+            if (offs.size() == 3) {
+                bool ok = true;
+                for (int k = 0; ok && k < 3; k++)
+                    magOffset_[k] = offs.at(k).trimmed().toDouble(&ok);
+                magHasOffsets_ = ok;
+                qCInfo(lcSensorFw) << id() << "magnetometer offsets" << offs << (ok ? "" : "(unparsable, ignored)");
+                if (!ok)
+                    magOffset_[0] = magOffset_[1] = magOffset_[2] = 0;
+            }
         }
     } else if (deviceId.startsWith("als")) {
         const QString name = "als";
@@ -479,7 +492,7 @@ void IioAdaptor::processSample(int fileId, int fd)
                 timedData->x_= -(result + iioDevice.offset) * iioDevice.scale * 1000 * REV_GRAVITY;
                 break;
             case IioAdaptor::IIO_MAGNETOMETER:
-                magSample_[0] = (result + iioDevice.offset) * iioDevice.scale;
+                magSample_[0] = (result + iioDevice.offset + magOffset_[0]) * iioDevice.scale;
                 break;
             case IioAdaptor::IIO_ALS:
                 uData = alsBuffer_->nextSlot();
@@ -512,7 +525,7 @@ void IioAdaptor::processSample(int fileId, int fd)
                 timedData->y_= -(result + iioDevice.offset) * iioDevice.scale * 1000 * REV_GRAVITY;
                 break;
             case IioAdaptor::IIO_MAGNETOMETER:
-                magSample_[1] = (result + iioDevice.offset) * iioDevice.scale;
+                magSample_[1] = (result + iioDevice.offset + magOffset_[1]) * iioDevice.scale;
                 break;
             default:
                 break;
@@ -528,7 +541,7 @@ void IioAdaptor::processSample(int fileId, int fd)
                 timedData->z_ = -(result + iioDevice.offset) * iioDevice.scale * 1000 * REV_GRAVITY;
                 break;
             case IioAdaptor::IIO_MAGNETOMETER:
-                magSample_[2] = (result + iioDevice.offset) * iioDevice.scale;
+                magSample_[2] = (result + iioDevice.offset + magOffset_[2]) * iioDevice.scale;
                 break;
             default:
                 break;
@@ -556,6 +569,7 @@ void IioAdaptor::processSample(int fileId, int fd)
                 calData->rx_ = calData->x_ = qRound(v[0]);
                 calData->ry_ = calData->y_ = qRound(v[1]);
                 calData->rz_ = calData->z_ = qRound(v[2]);
+                calData->level_ = magHasOffsets_ ? 3 : 0;
                 calData->timestamp_ = Utils::getTimeStamp();
                 magnetometerBuffer_->commit();
                 magnetometerBuffer_->wakeUpReaders();
