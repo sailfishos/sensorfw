@@ -52,6 +52,8 @@
 
 #define GRAVITY         9.80665
 #define REV_GRAVITY     0.101936799
+// IIO anglvel is rad/s; sensorfw gyroscope data is millidegrees/s (like the hybris adaptor).
+#define RAD_TO_MILLIDEG (1000.0 * 180.0 / M_PI)
 
 // Proximity sensor
 #define PROXIMITY_DEFAULT_THRESHOLD 250
@@ -115,6 +117,20 @@ void IioAdaptor::setup()
             setAdaptedSensor(name, desc, iioXyzBuffer_);
 
             iioDevice.sensorType = IioAdaptor::IIO_GYROSCOPE;
+
+            // Same axis alignment as the accelerometer chain applies to its data
+            // ("transformation_matrix", row-major, applied to the negated sample),
+            // so a combined accel/gyro chip can use one matrix for both.
+            const QString m = SensorFrameworkConfig::configuration()->value<QString>(name + "/transformation_matrix", "");
+            if (!m.isEmpty()) {
+                const QStringList parts = m.split(QLatin1Char(','));
+                bool allOk = parts.size() == 9;
+                for (int k = 0; allOk && k < 9; k++)
+                    gyroMatrix_[k] = parts.at(k).trimmed().toDouble(&allOk);
+                gyroHasMatrix_ = allOk;
+                if (!allOk)
+                    qCWarning(lcSensorFw) << id() << "Failed to parse gyroscope/transformation_matrix" << m;
+            }
         }
     } else if (deviceId.startsWith("mag")) {
         const QString name = "magnetometer";
@@ -129,6 +145,21 @@ void IioAdaptor::setup()
             setAdaptedSensor(name, desc, magnetometerBuffer_);
 
             iioDevice.sensorType = IioAdaptor::IIO_MAGNETOMETER;
+            // IIO magnetometers report gauss; sensorfw works in (whole) nanotesla. 1 G = 100000 nT.
+            iioDevice.scale *= 100000.0;
+
+            // Optional per-axis offsets in raw counts ("x,y,z", added like in_magn_offset), e.g. a
+            // device's measured hard-iron offset. Samples are then reported as calibrated.
+            const QStringList offs = SensorFrameworkConfig::configuration()->value<QString>(iioDevice.name + "/offsets").split(',');
+            if (offs.size() == 3) {
+                bool ok = true;
+                for (int k = 0; ok && k < 3; k++)
+                    magOffset_[k] = offs.at(k).trimmed().toDouble(&ok);
+                magHasOffsets_ = ok;
+                qCInfo(lcSensorFw) << id() << "magnetometer offsets" << offs << (ok ? "" : "(unparsable, ignored)");
+                if (!ok)
+                    magOffset_[0] = magOffset_[1] = magOffset_[2] = 0;
+            }
         }
     } else if (deviceId.startsWith("als")) {
         const QString name = "als";
@@ -215,7 +246,10 @@ int IioAdaptor::findSensor(const QString &sensorName)
         dev = udev_device_new_from_syspath(udevice, path);
         if (qstrcmp(udev_device_get_subsystem(dev), "iio") == 0) {
             iioDevice.name = QString::fromLatin1(udev_device_get_sysattr_value(dev,"name"));
-            if (iioDevice.name == sensorName) {
+            QStringList wanted;
+            foreach (const QString &n, sensorName.split(',', QString::SkipEmptyParts))
+                wanted << n.trimmed();
+            if (wanted.contains(iioDevice.name)) {
                 struct udev_list_entry *sysattr;
                 int j = 0;
                 QString eventName = QString::fromLatin1(udev_device_get_sysname(dev));
@@ -225,6 +259,7 @@ int IioAdaptor::findSensor(const QString &sensorName)
                 iioDevice.offset = 0.0;
                 iioDevice.scale = 1.0;
                 iioDevice.frequency = 1.0;
+                iioDevice.hasMountMatrix = false;
                 qDebug() << id() << Q_FUNC_INFO << "Syspath for sensor (" + sensorName + "):" << iioDevice.devicePath;
 
                 udev_list_entry_foreach(sysattr, udev_device_get_sysattr_list_entry(dev)) {
@@ -238,7 +273,15 @@ int IioAdaptor::findSensor(const QString &sensorName)
                     qDebug() << id() << "attr" << name << value;
 
                     QString attributeName(name);
-                    if (attributeName.contains(QRegularExpression(iioDevice.channelTypeName + ".*scale$"))) {
+                    if (attributeName.endsWith("mount_matrix")) {
+                        // "a, b, c; d, e, f; g, h, i": maps sensor axes to the device frame
+                        QStringList parts = QString(value).replace(';', ',').split(',');
+                        bool allOk = parts.size() == 9;
+                        for (int k = 0; allOk && k < 9; k++)
+                            iioDevice.mountMatrix[k] = parts.at(k).trimmed().toDouble(&allOk);
+                        iioDevice.hasMountMatrix = allOk;
+                        qDebug() << id() << sensorName + ":" << "mount matrix" << value << (allOk ? "" : "(unparsable)");
+                    } else if (attributeName.contains(QRegularExpression(iioDevice.channelTypeName + ".*scale$"))) {
                         iioDevice.scale = QString(value).toDouble(&ok);
                         if (ok) {
                             qDebug() << id() << sensorName + ":" << "Scale is" << iioDevice.scale;
@@ -256,7 +299,14 @@ int IioAdaptor::findSensor(const QString &sensorName)
                     } else if (attributeName.contains(QRegularExpression(iioDevice.channelTypeName + ".*raw$"))) {
                         qDebug() << id() << "adding to paths:" << iioDevice.devicePath
                                    << attributeName << iioDevice.index;
-                        addPath(iioDevice.devicePath + attributeName, j);
+                        int ch = j;
+                        // magnetometer: channel 0/1/2 = X/Y/Z whatever order sysfs lists them in
+                        if (iioDevice.channelTypeName == "magn") {
+                            if (attributeName.contains("_x_")) ch = 0;
+                            else if (attributeName.contains("_y_")) ch = 1;
+                            else if (attributeName.contains("_z_")) ch = 2;
+                        }
+                        addPath(iioDevice.devicePath + attributeName, ch);
                         j++;
                     }
                 }
@@ -453,13 +503,14 @@ void IioAdaptor::processSample(int fileId, int fd)
         case 0: {
             switch (iioDevice.sensorType) {
             case IioAdaptor::IIO_ACCELEROMETER:
-            case IioAdaptor::IIO_GYROSCOPE:
                 timedData = iioXyzBuffer_->nextSlot();
                 timedData->x_= -(result + iioDevice.offset) * iioDevice.scale * 1000 * REV_GRAVITY;
                 break;
+            case IioAdaptor::IIO_GYROSCOPE:
+                gyroSample_[0] = -(result + iioDevice.offset) * iioDevice.scale * RAD_TO_MILLIDEG;
+                break;
             case IioAdaptor::IIO_MAGNETOMETER:
-                calData = magnetometerBuffer_->nextSlot();
-                calData->rx_ = (result + iioDevice.offset) * iioDevice.scale;
+                magSample_[0] = (result + iioDevice.offset + magOffset_[0]) * iioDevice.scale;
                 break;
             case IioAdaptor::IIO_ALS:
                 uData = alsBuffer_->nextSlot();
@@ -487,14 +538,14 @@ void IioAdaptor::processSample(int fileId, int fd)
         case 1: {
             switch (iioDevice.sensorType) {
             case IioAdaptor::IIO_ACCELEROMETER:
-            case IioAdaptor::IIO_GYROSCOPE:
                 timedData = iioXyzBuffer_->nextSlot();
                 timedData->y_= -(result + iioDevice.offset) * iioDevice.scale * 1000 * REV_GRAVITY;
                 break;
+            case IioAdaptor::IIO_GYROSCOPE:
+                gyroSample_[1] = -(result + iioDevice.offset) * iioDevice.scale * RAD_TO_MILLIDEG;
+                break;
             case IioAdaptor::IIO_MAGNETOMETER:
-                calData = magnetometerBuffer_->nextSlot();
-                result = (result * iioDevice.scale);
-                calData->y_ = result;
+                magSample_[1] = (result + iioDevice.offset + magOffset_[1]) * iioDevice.scale;
                 break;
             default:
                 break;
@@ -505,14 +556,14 @@ void IioAdaptor::processSample(int fileId, int fd)
         case 2: {
             switch (iioDevice.sensorType) {
             case IioAdaptor::IIO_ACCELEROMETER:
-            case IioAdaptor::IIO_GYROSCOPE:
                 timedData = iioXyzBuffer_->nextSlot();
                 timedData->z_ = -(result + iioDevice.offset) * iioDevice.scale * 1000 * REV_GRAVITY;
                 break;
+            case IioAdaptor::IIO_GYROSCOPE:
+                gyroSample_[2] = -(result + iioDevice.offset) * iioDevice.scale * RAD_TO_MILLIDEG;
+                break;
             case IioAdaptor::IIO_MAGNETOMETER:
-                calData = magnetometerBuffer_->nextSlot();
-                result = ((result + iioDevice.offset) * iioDevice.scale) * 100;
-                calData->rz_ = result;
+                magSample_[2] = (result + iioDevice.offset + magOffset_[2]) * iioDevice.scale;
                 break;
             default:
                 break;
@@ -523,17 +574,44 @@ void IioAdaptor::processSample(int fileId, int fd)
 
         if (channel == iioDevice.channels - 1) {
             switch (iioDevice.sensorType) {
-            case IioAdaptor::IIO_ACCELEROMETER:
-            case IioAdaptor::IIO_GYROSCOPE:
+            case IioAdaptor::IIO_GYROSCOPE: {
+                qreal v[3] = { gyroSample_[0], gyroSample_[1], gyroSample_[2] };
+                if (gyroHasMatrix_) {
+                    const qreal *m = gyroMatrix_;
+                    for (int k = 0; k < 3; k++)
+                        v[k] = m[3 * k] * gyroSample_[0] + m[3 * k + 1] * gyroSample_[1] + m[3 * k + 2] * gyroSample_[2];
+                }
+                timedData = iioXyzBuffer_->nextSlot();
+                timedData->x_ = qRound(v[0]);
+                timedData->y_ = qRound(v[1]);
+                timedData->z_ = qRound(v[2]);
                 timedData->timestamp_ = Utils::getTimeStamp();
                 iioXyzBuffer_->commit();
                 iioXyzBuffer_->wakeUpReaders();
                 break;
-            case IioAdaptor::IIO_MAGNETOMETER:
+            }
+            case IioAdaptor::IIO_ACCELEROMETER:
+                timedData->timestamp_ = Utils::getTimeStamp();
+                iioXyzBuffer_->commit();
+                iioXyzBuffer_->wakeUpReaders();
+                break;
+            case IioAdaptor::IIO_MAGNETOMETER: {
+                qreal v[3] = { magSample_[0], magSample_[1], magSample_[2] };
+                if (iioDevice.hasMountMatrix) {
+                    const qreal *m = iioDevice.mountMatrix;
+                    for (int k = 0; k < 3; k++)
+                        v[k] = m[3 * k] * magSample_[0] + m[3 * k + 1] * magSample_[1] + m[3 * k + 2] * magSample_[2];
+                }
+                calData = magnetometerBuffer_->nextSlot();
+                calData->rx_ = calData->x_ = qRound(v[0]);
+                calData->ry_ = calData->y_ = qRound(v[1]);
+                calData->rz_ = calData->z_ = qRound(v[2]);
+                calData->level_ = magHasOffsets_ ? 3 : 0;
                 calData->timestamp_ = Utils::getTimeStamp();
                 magnetometerBuffer_->commit();
                 magnetometerBuffer_->wakeUpReaders();
                 break;
+            }
             case IioAdaptor::IIO_ALS:
                 uData->timestamp_ = Utils::getTimeStamp();
                 alsBuffer_->commit();
