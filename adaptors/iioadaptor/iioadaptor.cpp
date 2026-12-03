@@ -52,6 +52,8 @@
 
 #define GRAVITY         9.80665
 #define REV_GRAVITY     0.101936799
+// IIO anglvel is rad/s; sensorfw gyroscope data is millidegrees/s (like the hybris adaptor).
+#define RAD_TO_MILLIDEG (1000.0 * 180.0 / M_PI)
 
 // Proximity sensor
 #define PROXIMITY_DEFAULT_THRESHOLD 250
@@ -487,9 +489,12 @@ void IioAdaptor::processSample(int fileId, int fd)
         case 0: {
             switch (iioDevice.sensorType) {
             case IioAdaptor::IIO_ACCELEROMETER:
-            case IioAdaptor::IIO_GYROSCOPE:
                 timedData = iioXyzBuffer_->nextSlot();
                 timedData->x_= -(result + iioDevice.offset) * iioDevice.scale * 1000 * REV_GRAVITY;
+                break;
+            case IioAdaptor::IIO_GYROSCOPE:
+                timedData = iioXyzBuffer_->nextSlot();
+                timedData->x_= (result + iioDevice.offset) * iioDevice.scale * RAD_TO_MILLIDEG;
                 break;
             case IioAdaptor::IIO_MAGNETOMETER:
                 magSample_[0] = (result + iioDevice.offset + magOffset_[0]) * iioDevice.scale;
@@ -520,9 +525,12 @@ void IioAdaptor::processSample(int fileId, int fd)
         case 1: {
             switch (iioDevice.sensorType) {
             case IioAdaptor::IIO_ACCELEROMETER:
-            case IioAdaptor::IIO_GYROSCOPE:
                 timedData = iioXyzBuffer_->nextSlot();
                 timedData->y_= -(result + iioDevice.offset) * iioDevice.scale * 1000 * REV_GRAVITY;
+                break;
+            case IioAdaptor::IIO_GYROSCOPE:
+                timedData = iioXyzBuffer_->nextSlot();
+                timedData->y_= (result + iioDevice.offset) * iioDevice.scale * RAD_TO_MILLIDEG;
                 break;
             case IioAdaptor::IIO_MAGNETOMETER:
                 magSample_[1] = (result + iioDevice.offset + magOffset_[1]) * iioDevice.scale;
@@ -536,9 +544,12 @@ void IioAdaptor::processSample(int fileId, int fd)
         case 2: {
             switch (iioDevice.sensorType) {
             case IioAdaptor::IIO_ACCELEROMETER:
-            case IioAdaptor::IIO_GYROSCOPE:
                 timedData = iioXyzBuffer_->nextSlot();
                 timedData->z_ = -(result + iioDevice.offset) * iioDevice.scale * 1000 * REV_GRAVITY;
+                break;
+            case IioAdaptor::IIO_GYROSCOPE:
+                timedData = iioXyzBuffer_->nextSlot();
+                timedData->z_ = (result + iioDevice.offset) * iioDevice.scale * RAD_TO_MILLIDEG;
                 break;
             case IioAdaptor::IIO_MAGNETOMETER:
                 magSample_[2] = (result + iioDevice.offset + magOffset_[2]) * iioDevice.scale;
