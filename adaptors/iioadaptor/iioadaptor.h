@@ -70,6 +70,8 @@ class IioAdaptor : public SysfsAdaptor
       int index;
       IioSensorType sensorType;
       QString channelTypeName;
+      bool hasMountMatrix;
+      qreal mountMatrix[9];
     };
 
 public:
@@ -136,6 +138,7 @@ private:
     DeviceAdaptorRingBuffer<TimedXyzData>* iioXyzBuffer_;
     DeviceAdaptorRingBuffer<TimedUnsigned>* alsBuffer_;
     DeviceAdaptorRingBuffer<CalibratedMagneticFieldData>* magnetometerBuffer_;
+    qreal magSample_[3] = {0, 0, 0};
     DeviceAdaptorRingBuffer<ProximityData>* proximityBuffer_;
 
     iio_device iioDevice;
