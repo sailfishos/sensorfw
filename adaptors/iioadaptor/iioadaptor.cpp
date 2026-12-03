@@ -117,6 +117,20 @@ void IioAdaptor::setup()
             setAdaptedSensor(name, desc, iioXyzBuffer_);
 
             iioDevice.sensorType = IioAdaptor::IIO_GYROSCOPE;
+
+            // Same axis alignment as the accelerometer chain applies to its data
+            // ("transformation_matrix", row-major, applied to the negated sample),
+            // so a combined accel/gyro chip can use one matrix for both.
+            const QString m = SensorFrameworkConfig::configuration()->value<QString>(name + "/transformation_matrix", "");
+            if (!m.isEmpty()) {
+                const QStringList parts = m.split(QLatin1Char(','));
+                bool allOk = parts.size() == 9;
+                for (int k = 0; allOk && k < 9; k++)
+                    gyroMatrix_[k] = parts.at(k).trimmed().toDouble(&allOk);
+                gyroHasMatrix_ = allOk;
+                if (!allOk)
+                    qCWarning(lcSensorFw) << id() << "Failed to parse gyroscope/transformation_matrix" << m;
+            }
         }
     } else if (deviceId.startsWith("mag")) {
         const QString name = "magnetometer";
@@ -493,8 +507,7 @@ void IioAdaptor::processSample(int fileId, int fd)
                 timedData->x_= -(result + iioDevice.offset) * iioDevice.scale * 1000 * REV_GRAVITY;
                 break;
             case IioAdaptor::IIO_GYROSCOPE:
-                timedData = iioXyzBuffer_->nextSlot();
-                timedData->x_= (result + iioDevice.offset) * iioDevice.scale * RAD_TO_MILLIDEG;
+                gyroSample_[0] = -(result + iioDevice.offset) * iioDevice.scale * RAD_TO_MILLIDEG;
                 break;
             case IioAdaptor::IIO_MAGNETOMETER:
                 magSample_[0] = (result + iioDevice.offset + magOffset_[0]) * iioDevice.scale;
@@ -529,8 +542,7 @@ void IioAdaptor::processSample(int fileId, int fd)
                 timedData->y_= -(result + iioDevice.offset) * iioDevice.scale * 1000 * REV_GRAVITY;
                 break;
             case IioAdaptor::IIO_GYROSCOPE:
-                timedData = iioXyzBuffer_->nextSlot();
-                timedData->y_= (result + iioDevice.offset) * iioDevice.scale * RAD_TO_MILLIDEG;
+                gyroSample_[1] = -(result + iioDevice.offset) * iioDevice.scale * RAD_TO_MILLIDEG;
                 break;
             case IioAdaptor::IIO_MAGNETOMETER:
                 magSample_[1] = (result + iioDevice.offset + magOffset_[1]) * iioDevice.scale;
@@ -548,8 +560,7 @@ void IioAdaptor::processSample(int fileId, int fd)
                 timedData->z_ = -(result + iioDevice.offset) * iioDevice.scale * 1000 * REV_GRAVITY;
                 break;
             case IioAdaptor::IIO_GYROSCOPE:
-                timedData = iioXyzBuffer_->nextSlot();
-                timedData->z_ = (result + iioDevice.offset) * iioDevice.scale * RAD_TO_MILLIDEG;
+                gyroSample_[2] = -(result + iioDevice.offset) * iioDevice.scale * RAD_TO_MILLIDEG;
                 break;
             case IioAdaptor::IIO_MAGNETOMETER:
                 magSample_[2] = (result + iioDevice.offset + magOffset_[2]) * iioDevice.scale;
@@ -563,8 +574,23 @@ void IioAdaptor::processSample(int fileId, int fd)
 
         if (channel == iioDevice.channels - 1) {
             switch (iioDevice.sensorType) {
+            case IioAdaptor::IIO_GYROSCOPE: {
+                qreal v[3] = { gyroSample_[0], gyroSample_[1], gyroSample_[2] };
+                if (gyroHasMatrix_) {
+                    const qreal *m = gyroMatrix_;
+                    for (int k = 0; k < 3; k++)
+                        v[k] = m[3 * k] * gyroSample_[0] + m[3 * k + 1] * gyroSample_[1] + m[3 * k + 2] * gyroSample_[2];
+                }
+                timedData = iioXyzBuffer_->nextSlot();
+                timedData->x_ = qRound(v[0]);
+                timedData->y_ = qRound(v[1]);
+                timedData->z_ = qRound(v[2]);
+                timedData->timestamp_ = Utils::getTimeStamp();
+                iioXyzBuffer_->commit();
+                iioXyzBuffer_->wakeUpReaders();
+                break;
+            }
             case IioAdaptor::IIO_ACCELEROMETER:
-            case IioAdaptor::IIO_GYROSCOPE:
                 timedData->timestamp_ = Utils::getTimeStamp();
                 iioXyzBuffer_->commit();
                 iioXyzBuffer_->wakeUpReaders();

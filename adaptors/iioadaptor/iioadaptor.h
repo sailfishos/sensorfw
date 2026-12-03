@@ -140,6 +140,9 @@ private:
     DeviceAdaptorRingBuffer<CalibratedMagneticFieldData>* magnetometerBuffer_;
     qreal magSample_[3] = {0, 0, 0};
     qreal magOffset_[3] = {0, 0, 0};
+    qreal gyroSample_[3] = {0, 0, 0};
+    bool gyroHasMatrix_ = false;
+    qreal gyroMatrix_[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     bool magHasOffsets_ = false;
     DeviceAdaptorRingBuffer<ProximityData>* proximityBuffer_;
 
