@@ -30,6 +30,18 @@
 #else
 #include <hardware/hardware.h>
 #include <hardware/sensors.h>
+#include <android-version.h>
+
+/* Sensor flags missing from older (pre Android 8) sensors.h headers.
+ * Values match AOSP hardware/libhardware/include/hardware/sensors.h. */
+#if ANDROID_VERSION_MAJOR < 8
+#define SENSOR_FLAG_MASK_REPORTING_MODE    0xE
+#define SENSOR_FLAG_DATA_INJECTION         0x10
+#define SENSOR_FLAG_DYNAMIC_SENSOR         0x20
+#define SENSOR_FLAG_ADDITIONAL_INFO        0x40
+#define SENSOR_FLAG_DIRECT_CHANNEL_ASHMEM  0x400
+#define SENSOR_FLAG_DIRECT_CHANNEL_GRALLOC 0x800
+#endif
 #endif
 
 namespace {
