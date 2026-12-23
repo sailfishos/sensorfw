@@ -50,14 +50,13 @@ HybrisBackendHal::HybrisBackendHal(HybrisManager *manager)
 
 HybrisBackendHal::~HybrisBackendHal()
 {
-    if (m_halDevice) {
-        qCInfo(lcSensorFw) << "close sensor device";
-        int errorCode = sensors_close_1(m_halDevice);
-        if (errorCode != 0) {
-            qCWarning(lcSensorFw) << "sensors_close() failed:" << strerror(-errorCode);
-        }
-        m_halDevice = NULL;
-    }
+    /* The backend is deleted only when sensorfwd is about to exit. The
+     * event reader thread may have been cancelled while it was holding
+     * locks internal to the android hal, in which case sensors_close()
+     * would block forever. All sensors have already been stopped, and
+     * the rest gets released on process exit -> leave the device open.
+     */
+    m_halDevice = NULL;
 }
 
 void HybrisBackendHal::initialize()
