@@ -477,11 +477,6 @@ void HybrisManager::cleanup()
         adaptor->stopSensor();
     }
 
-    if (m_backend) {
-        delete m_backend;
-        m_backend = nullptr;
-    }
-
     /* Stop reacting to async events
      */
 
@@ -515,6 +510,13 @@ void HybrisManager::cleanup()
 
     /* Release remaining dynamic resources
      */
+
+    /* The event reader thread uses the backend, so this must not be
+     * done before the thread has been terminated. */
+    if (m_backend) {
+        delete m_backend;
+        m_backend = nullptr;
+    }
 
     delete[] m_sensorState;
     m_sensorState = nullptr;
